@@ -13,6 +13,7 @@ use OCA\Activity\Extension\Files;
 use OCA\Activity\Extension\Files_Sharing;
 use OCA\Circles\CirclesManager;
 use OCA\Circles\Model\Member;
+use OCA\Files_Sharing\Config\ConfigLexicon;
 use OCA\Files_Sharing\SharedMount;
 use OCP\Activity\IManager;
 use OCP\BackgroundJob\IJobList;
@@ -26,6 +27,7 @@ use OCP\Files\File;
 use OCP\Files\IRootFolder;
 use OCP\Files\Node;
 use OCP\Files\NotFoundException;
+use OCP\IAppConfig;
 use OCP\IConfig;
 use OCP\IDBConnection;
 use OCP\IGroup;
@@ -67,6 +69,7 @@ class FilesHooks {
 		protected CurrentUser $currentUser,
 		protected IUserMountCache $userMountCache,
 		protected IConfig $config,
+		protected IAppConfig $appConfig,
 		protected NotificationGenerator $notificationGenerator,
 		protected ITagManager $tagManager,
 		protected ?CirclesManager $teamManager,
@@ -769,6 +772,71 @@ class FilesHooks {
 	}
 
 	/**
+	 * Record an activity when a share's permissions change.
+	 */
+	public function sharePermissionsUpdated(IShare $share): void {
+		$shareType = $share->getShareType();
+		$subject = match ($shareType) {
+			IShare::TYPE_USER => 'share_permissions_updated',
+			IShare::TYPE_GROUP => 'group_share_permissions_updated',
+			IShare::TYPE_LINK => 'link_share_permissions_updated',
+			IShare::TYPE_EMAIL => 'link_share_permissions_updated',
+			IShare::TYPE_REMOTE => 'remote_share_permissions_updated',
+			default => null,
+		};
+		if ($subject === null) {
+			return;
+		}
+
+		$owner = $share->getShareOwner();
+		$node = $share->getNode();
+
+		$path = $this->getOwnerPathById($owner, $node->getId());
+		$subjectParameters = [
+			[$node->getId() => $path],
+		];
+
+		$isLinkShare = in_array($shareType, [IShare::TYPE_LINK, IShare::TYPE_EMAIL], true);
+		if (!$isLinkShare) {
+			$subjectParameters[] = $share->getSharedWith();
+		}
+
+		$subjectParameters[] = $this->getPermissionPreset($share->getPermissions(), $node instanceof File);
+		if ($isLinkShare) {
+			$subjectParameters[] = $share->getLabel();
+		}
+
+		$this->addNotificationsForUser(
+			$owner,
+			$subject,
+			$subjectParameters,
+			$node->getId(),
+			$path,
+			$node instanceof File,
+			false, // no email
+			false, // no separate notification
+			'security',
+			'files_sharing',
+		);
+	}
+
+	private function getPermissionPreset(int $permissions, bool $isFile): string {
+		if ($permissions === Constants::PERMISSION_READ) {
+			return 'view_only';
+		}
+
+		$editPermissions = Constants::PERMISSION_READ | Constants::PERMISSION_UPDATE;
+		if (!$isFile) {
+			$editPermissions |= Constants::PERMISSION_CREATE | Constants::PERMISSION_DELETE;
+		}
+		if (!$this->appConfig->getValueBool('files_sharing', ConfigLexicon::EXCLUDE_RESHARE_FROM_EDIT)) {
+			$editPermissions |= Constants::PERMISSION_SHARE;
+		}
+
+		return $permissions === $editPermissions ? 'can_edit' : 'custom';
+	}
+
+	/**
 	 * Sharing a file or folder with a group
 	 *
 	 * @param Node $fileSource File that is being shared
@@ -1205,11 +1273,12 @@ class FilesHooks {
 	 * @param int|false $emailSetting
 	 * @param bool $notificationSetting
 	 * @param string $type
+	 * @param string|null $app
 	 */
-	protected function addNotificationsForUser($user, $subject, $subjectParams, $fileId, $path, $isFile, $emailSetting, $notificationSetting, $type = Files_Sharing::TYPE_SHARED) {
+	protected function addNotificationsForUser($user, $subject, $subjectParams, $fileId, $path, $isFile, $emailSetting, $notificationSetting, string $type = Files_Sharing::TYPE_SHARED, ?string $app = null) {
 		$user = (string)$user;
 		$selfAction = $user === $this->currentUser->getUID();
-		$app = $type === Files_Sharing::TYPE_SHARED ? 'files_sharing' : 'files';
+		$app ??= $type === Files_Sharing::TYPE_SHARED ? 'files_sharing' : 'files';
 		$link = $this->urlGenerator->linkToRouteAbsolute('files.view.index', [
 			'dir' => ($isFile) ? dirname($path) : $path,
 		]);

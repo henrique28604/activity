@@ -30,9 +30,11 @@ use OC\Tags;
 use OCA\Activity\Extension\Files;
 use OCA\Activity\Extension\Files_Sharing;
 use OCA\Activity\Tests\TestCase;
+use OCA\Files_Sharing\Config\ConfigLexicon;
 use OCA\Files_Sharing\SharedMount;
 use OCP\Activity\IEvent;
 use OCP\Activity\IManager;
+use OCP\Constants;
 use OCP\Files\Cache\IFileAccess;
 use OCP\Files\Config\IMountProviderCollection;
 use OCP\Files\Config\IUserMountCache;
@@ -43,6 +45,7 @@ use OCP\Files\IUserFolder;
 use OCP\Files\Node;
 use OCP\Files\NotFoundException;
 use OCP\Files\Storage\IStorage;
+use OCP\IAppConfig;
 use OCP\IConfig;
 use OCP\IDBConnection;
 use OCP\IGroup;
@@ -75,6 +78,7 @@ class FilesHooksTest extends TestCase {
 	protected IURLGenerator&MockObject $urlGenerator;
 	protected IUserMountCache&MockObject $userMountCache;
 	protected IConfig&MockObject $config;
+	protected IAppConfig&MockObject $appConfig;
 	protected NotificationGenerator&MockObject $notificationGenerator;
 	protected TagManager&MockObject $tagManager;
 	protected Tags&MockObject $tags;
@@ -94,6 +98,7 @@ class FilesHooksTest extends TestCase {
 		$this->urlGenerator = $this->createMock(IURLGenerator::class);
 		$this->userMountCache = $this->createMock(IUserMountCache::class);
 		$this->config = $this->createMock(IConfig::class);
+		$this->appConfig = $this->createMock(IAppConfig::class);
 		$this->notificationGenerator = $this->createMock(NotificationGenerator::class);
 		$this->tags = $this->createMock(Tags::class);
 		$this->teamManager = null;
@@ -134,6 +139,7 @@ class FilesHooksTest extends TestCase {
 					$currentUser,
 					$this->userMountCache,
 					$this->config,
+					$this->appConfig,
 					$this->notificationGenerator,
 					$this->tagManager,
 					$this->teamManager,
@@ -157,6 +163,7 @@ class FilesHooksTest extends TestCase {
 			$currentUser,
 			$this->userMountCache,
 			$this->config,
+			$this->appConfig,
 			$this->notificationGenerator,
 			$this->tagManager,
 			$this->teamManager,
@@ -206,6 +213,7 @@ class FilesHooksTest extends TestCase {
 				$currentUserMock,
 				$this->userMountCache,
 				$this->config,
+				$this->appConfig,
 				$this->notificationGenerator,
 				$this->tagManager,
 				$this->teamManager,
@@ -1210,6 +1218,130 @@ class FilesHooksTest extends TestCase {
 			->method('storeMail');
 
 		self::invokePrivate($this->filesHooks, 'addNotificationsForUser', ['user1', 'subject', [], 42, '/file.txt', true, 3600, true, 'shared']);
+	}
+
+	public static function dataSharePermissionsUpdated(): array {
+		return [
+			'user view-only file' => [
+				IShare::TYPE_USER,
+				'share_permissions_updated',
+				'recipient',
+				Constants::PERMISSION_READ,
+				true,
+				false,
+				true,
+				'view_only',
+				null,
+			],
+			'group editable folder' => [
+				IShare::TYPE_GROUP,
+				'group_share_permissions_updated',
+				'group',
+				Constants::PERMISSION_READ | Constants::PERMISSION_UPDATE | Constants::PERMISSION_CREATE | Constants::PERMISSION_DELETE | Constants::PERMISSION_SHARE,
+				false,
+				false,
+				true,
+				'can_edit',
+				null,
+			],
+			'public link editable file' => [
+				IShare::TYPE_LINK,
+				'link_share_permissions_updated',
+				null,
+				Constants::PERMISSION_READ | Constants::PERMISSION_UPDATE | Constants::PERMISSION_SHARE,
+				true,
+				false,
+				false,
+				'can_edit',
+				'',
+			],
+			'email link editable without reshare' => [
+				IShare::TYPE_EMAIL,
+				'link_share_permissions_updated',
+				null,
+				Constants::PERMISSION_READ | Constants::PERMISSION_UPDATE,
+				true,
+				true,
+				false,
+				'can_edit',
+				'Email share',
+			],
+			'remote share editable without reshare' => [
+				IShare::TYPE_REMOTE,
+				'remote_share_permissions_updated',
+				'remote-user',
+				Constants::PERMISSION_READ | Constants::PERMISSION_UPDATE,
+				true,
+				true,
+				true,
+				'can_edit',
+				null,
+			],
+			'custom file permissions' => [
+				IShare::TYPE_USER,
+				'share_permissions_updated',
+				'recipient',
+				Constants::PERMISSION_READ | Constants::PERMISSION_UPDATE,
+				true,
+				false,
+				true,
+				'custom',
+				null,
+			],
+		];
+	}
+
+	#[DataProvider('dataSharePermissionsUpdated')]
+	public function testSharePermissionsUpdated(int $shareType, string $subject, ?string $sharedWith, int $permissions, bool $isFile, bool $excludeReshare, bool $includeSharedWith, string $expectedPreset, ?string $label): void {
+		$node = $this->createMock($isFile ? File::class : Folder::class);
+		$node->method('getId')->willReturn(42);
+
+		$share = $this->createMock(IShare::class);
+		$share->method('getShareType')->willReturn($shareType);
+		$share->method('getShareOwner')->willReturn('owner');
+		$share->method('getNode')->willReturn($node);
+		$share->method('getPermissions')->willReturn($permissions);
+		if ($includeSharedWith) {
+			$share->expects($this->once())->method('getSharedWith')->willReturn($sharedWith);
+		} else {
+			$share->expects($this->never())->method('getSharedWith');
+		}
+		if ($label !== null) {
+			$share->expects($this->once())->method('getLabel')->willReturn($label);
+		} else {
+			$share->expects($this->never())->method('getLabel');
+		}
+
+		if ($permissions === Constants::PERMISSION_READ) {
+			$this->appConfig->expects($this->never())->method('getValueBool');
+		} else {
+			$this->appConfig->expects($this->once())
+				->method('getValueBool')
+				->with('files_sharing', ConfigLexicon::EXCLUDE_RESHARE_FROM_EDIT)
+				->willReturn($excludeReshare);
+		}
+
+		$path = '/owner/files/shared-file.txt';
+		$filesHooks = $this->getFilesHooks(['getOwnerPathById', 'addNotificationsForUser']);
+		$filesHooks->expects($this->once())
+			->method('getOwnerPathById')
+			->with('owner', 42)
+			->willReturn($path);
+
+		$subjectParameters = [[42 => $path]];
+		if ($includeSharedWith) {
+			$subjectParameters[] = $sharedWith;
+		}
+		$subjectParameters[] = $expectedPreset;
+		if ($label !== null) {
+			$subjectParameters[] = $label;
+		}
+
+		$filesHooks->expects($this->once())
+			->method('addNotificationsForUser')
+			->with('owner', $subject, $subjectParameters, 42, $path, $isFile, false, false, 'security', 'files_sharing');
+
+		$filesHooks->sharePermissionsUpdated($share);
 	}
 
 	#[DataProvider('dataAddNotificationsForUser')]

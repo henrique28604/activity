@@ -13,10 +13,11 @@ use OCP\EventDispatcher\IEventListener;
 use OCP\Share\Events\BeforeShareDeletedEvent;
 use OCP\Share\Events\ShareCreatedEvent;
 use OCP\Share\Events\ShareDeletedFromSelfEvent;
+use OCP\Share\Events\ShareUpdatedEvent;
 
 /**
  * The class to handle the share events
- * @template-implements IEventListener<BeforeShareDeletedEvent|ShareDeletedFromSelfEvent|ShareCreatedEvent>
+ * @template-implements IEventListener<BeforeShareDeletedEvent|ShareDeletedFromSelfEvent|ShareCreatedEvent|ShareUpdatedEvent>
  */
 class ShareEventListener implements IEventListener {
 
@@ -37,6 +38,9 @@ class ShareEventListener implements IEventListener {
 
 		if ($event instanceof ShareCreatedEvent) {
 			$this->createShare($event);
+		}
+		if ($event instanceof ShareUpdatedEvent) {
+			$this->updateShare($event);
 		}
 	}
 
@@ -62,5 +66,13 @@ class ShareEventListener implements IEventListener {
 	public function unShareSelf(ShareDeletedFromSelfEvent $event): void {
 		$share = $event->getShare();
 		$this->fileHooks->unShareSelf($share);
+	}
+
+	/**
+	 * Share updated event
+	 */
+	public function updateShare(ShareUpdatedEvent $event): void {
+		$share = $event->getShare();
+		$this->fileHooks->sharePermissionsUpdated($share);
 	}
 }
